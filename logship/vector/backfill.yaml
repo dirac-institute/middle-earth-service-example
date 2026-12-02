@@ -1,0 +1,48 @@
+# Backfill and check modes: lines on stdin, sent once (logship/README.md,
+# "Backfill"). entrypoint.sh sets the LOGSHIP_* variables from its options.
+# Vector exits when stdin closes and the sink has flushed.
+
+sources:
+  stdin:
+    type: stdin
+    # Longer lines are cut into pieces by the source; they're rejected as
+    # too long either way.
+    max_length: 1048576
+
+transforms:
+  lines:
+    type: remap
+    inputs: [stdin]
+    source: |
+      .logship = {
+        "source": get_env_var!("LOGSHIP_SOURCE"),
+        "logtype": get_env_var!("LOGSHIP_LOGTYPE"),
+        "log_file": get_env_var!("LOGSHIP_NAME"),
+        "format": get_env_var!("LOGSHIP_FORMAT"),
+      }
+
+  # For the summary: just the time of each record handed to the sink.
+  sent_times:
+    type: remap
+    inputs: [sort.send]
+    source: '. = {"t": .timestamp}'
+
+  rejected:
+    type: remap
+    inputs: [sort.reject]
+    source: '. = {"reason": %reject, "line": %line}'
+
+sinks:
+  times:
+    type: file
+    inputs: [sent_times]
+    path: "${LOGSHIP_WORK}/sent.ndjson"
+    encoding:
+      codec: json
+
+  rejects:
+    type: file
+    inputs: [rejected]
+    path: "${LOGSHIP_WORK}/rejects.ndjson"
+    encoding:
+      codec: json

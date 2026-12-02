@@ -1,0 +1,358 @@
+# The record mapping, shared by every mode: one Apache log line in, one
+# contract record (C5) out. run.yaml and backfill.yaml each define a
+# component named `lines` that feeds it and consume the `sort` outputs.
+#
+# Each event comes in with the line in .message and the time it was read in
+# .timestamp. Where it came from is either .file (run mode: the file source's
+# path) or .logship (backfill and check: {source, logtype, log_file, format}).
+#
+# A line that can't be sent gets %reject (event metadata, never sent) set to
+# a reason and leaves by sort.reject: too_long always (C5); parse_error and
+# no_time for legacy lines only (C6). %line keeps the line as it was read.
+#
+# `vector test` runs the tests at the end; see logship/README.md, "Testing".
+
+transforms:
+  to_record:
+    type: remap
+    inputs: [lines]
+    source: |
+      line = string!(.message)
+      read_at = timestamp(.timestamp) ?? now()
+
+      m = object(.logship) ?? {}
+      if exists(.file) {
+        log_file = replace(string!(.file), r'^.*/', "")
+        logtype = "access"
+        if starts_with(log_file, "error.") { logtype = "error" }
+        m = {"source": "live", "logtype": logtype, "log_file": log_file, "format": "combined"}
+      }
+      legacy = m.source == "legacy"
+      # The line as read, for the rejects file.
+      %line = line
+
+      . = {
+        "timestamp": read_at,
+        "message": line,
+        "service": get_env_var!("LOGSHIP_SERVICE"),
+        "logtype": m.logtype,
+        "source": m.source,
+        "vm": get_env_var!("LOGSHIP_VM"),
+        "log_file": m.log_file,
+      }
+
+      # The one rewrite C7 allows: legacy common format, made combined.
+      if m.format == "common" {
+        .message = line + " \"-\" \"-\""
+      }
+
+      if length(line) > 16384 {
+        # Dropped, never truncated (C5). run mode has no metrics, so say so.
+        log("dropped a line over 16 KiB from " + string!(m.log_file), level: "warn", rate_limit_secs: 60)
+        %reject = "too_long"
+      } else if m.logtype == "error" {
+        # Apache 2.4's default ErrorLogFormat:
+        #   [Wed Dec 02 11:00:00.123456 2026] [core:error] [pid 12:tid 34] ...
+        # The module is empty for some messages. Containers run in UTC (C7).
+        p, err = parse_regex(line, r'^\[(?P<time>[^\]]+)\] \[(?P<module>[^:\]]*):(?P<level>[^\]]+)\] ')
+        t = null
+        terr = null
+        if err == null {
+          t, terr = parse_timestamp(p.time, "%a %b %d %H:%M:%S%.f %Y", timezone: "UTC")
+        }
+        if err != null {
+          .parse_error = "not Apache 2.4 error log format"
+        } else if terr != null {
+          .parse_error = "unreadable time"
+        } else {
+          .timestamp = t
+          .level = p.level
+          if p.module != "" { .module = p.module }
+        }
+      } else {
+        # Combined format (C7). Apache escapes `"` and `\` in the quoted
+        # fields, so a quoted field is "anything but a bare quote".
+        # parse_apache_log() gets that wrong: it cuts a user agent at \".
+        p, err = parse_regex(.message, r'^(?P<client_ip>\S+) \S+ (?P<user>\S+) \[(?P<time>[^\]]+)\] "(?P<request>(?:[^"\\]|\\.)*)" (?P<status>\d{3}) (?P<bytes>\d+|-) "(?P<referrer>(?:[^"\\]|\\.)*)" "(?P<user_agent>(?:[^"\\]|\\.)*)"$')
+        t = null
+        terr = null
+        if err == null {
+          t, terr = parse_timestamp(p.time, "%d/%b/%Y:%H:%M:%S %z")
+        }
+        if err != null {
+          .parse_error = "not combined log format"
+        } else if terr != null {
+          .parse_error = "unreadable time"
+        } else {
+          .timestamp = t
+          .client_ip = p.client_ip
+          # Request target as logged; no method/path/protocol for a request
+          # line Apache couldn't read (logged as "-" or garbage).
+          r, rerr = parse_regex(p.request, r'^(?P<method>[A-Za-z]+) (?P<path>\S+)(?: (?P<protocol>HTTP/\d(?:\.\d)?))?$')
+          if rerr == null {
+            .method = r.method
+            .path = r.path
+            if r.protocol != null { .protocol = r.protocol }
+          }
+          .status = to_int!(p.status)
+          if p.bytes != "-" { .bytes = to_int!(p.bytes) }
+          if p.referrer != "-" && p.referrer != "" { .referrer = p.referrer }
+          if p.user_agent != "-" && p.user_agent != "" { .user_agent = p.user_agent }
+          if p.user != "-" { .user = p.user }
+        }
+      }
+
+      # A legacy line is only worth storing at its own time (C6); a live one
+      # is sent anyway, at the time it was read.
+      if legacy && exists(.parse_error) && %reject == null {
+        %reject = "parse_error"
+        if .parse_error == "unreadable time" { %reject = "no_time" }
+      }
+
+      .timestamp = format_timestamp!(.timestamp, "%Y-%m-%dT%H:%M:%S%.fZ", timezone: "UTC")
+
+  sort:
+    type: route
+    inputs: [to_record]
+    reroute_unmatched: false
+    route:
+      send: '%reject == null'
+      reject: '%reject != null'
+
+tests:
+  - name: combined line with every field
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: '192.0.2.10 - alice [01/Dec/2026:12:00:00 -0800] "GET /a/b?c=d&e=f HTTP/1.1" 200 1234 "https://example.org/x" "Mozilla/5.0 (X11; Linux x86_64)"'
+          file: /srv/logs/access.2026-12-01.log
+    outputs:
+      - extract_from: sort.send
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {
+                "timestamp": "2026-12-01T20:00:00Z",
+                "message": "192.0.2.10 - alice [01/Dec/2026:12:00:00 -0800] \"GET /a/b?c=d&e=f HTTP/1.1\" 200 1234 \"https://example.org/x\" \"Mozilla/5.0 (X11; Linux x86_64)\"",
+                "service": "example", "logtype": "access", "source": "live",
+                "vm": "example.test", "log_file": "access.2026-12-01.log",
+                "client_ip": "192.0.2.10", "method": "GET", "path": "/a/b?c=d&e=f",
+                "protocol": "HTTP/1.1", "status": 200, "bytes": 1234,
+                "referrer": "https://example.org/x",
+                "user_agent": "Mozilla/5.0 (X11; Linux x86_64)", "user": "alice",
+              })
+
+  - name: bytes, referrer, user agent and user all "-"
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: '192.0.2.10 - - [01/Dec/2026:12:00:00 +0000] "GET / HTTP/1.1" 304 - "-" "-"'
+          file: /srv/logs/access.2026-12-01.log
+    outputs:
+      - extract_from: sort.send
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {
+                "timestamp": "2026-12-01T12:00:00Z",
+                "message": "192.0.2.10 - - [01/Dec/2026:12:00:00 +0000] \"GET / HTTP/1.1\" 304 - \"-\" \"-\"",
+                "service": "example", "logtype": "access", "source": "live",
+                "vm": "example.test", "log_file": "access.2026-12-01.log",
+                "client_ip": "192.0.2.10", "method": "GET", "path": "/",
+                "protocol": "HTTP/1.1", "status": 304,
+              })
+
+  - name: IPv6 client
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: '2001:db8::1 - - [01/Dec/2026:12:00:00 +0000] "GET /x HTTP/2.0" 404 196 "-" "curl/8.0"'
+          file: /srv/logs/access.2026-12-01.log
+    outputs:
+      - extract_from: sort.send
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.client_ip, "2001:db8::1")
+              assert_eq!(.protocol, "HTTP/2.0")
+              assert_eq!(.status, 404)
+              assert!(!exists(.parse_error))
+
+  - name: escaped quotes in the request and user agent
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: '192.0.2.10 - - [01/Dec/2026:12:00:00 +0000] "GET /a\"b HTTP/1.1" 400 226 "-" "x \"y\" \\z"'
+          file: /srv/logs/access.2026-12-01.log
+    outputs:
+      - extract_from: sort.send
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, s'192.0.2.10 - - [01/Dec/2026:12:00:00 +0000] "GET /a\"b HTTP/1.1" 400 226 "-" "x \"y\" \\z"')
+              assert_eq!(.path, s'/a\"b')
+              assert_eq!(.user_agent, s'x \"y\" \\z')
+              assert_eq!(.status, 400)
+              assert!(!exists(.referrer))
+
+  - name: request line Apache couldn't read
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: '192.0.2.10 - - [01/Dec/2026:12:00:00 +0000] "-" 408 - "-" "-"'
+          file: /srv/logs/access.2026-12-01.log
+    outputs:
+      - extract_from: sort.send
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {
+                "timestamp": "2026-12-01T12:00:00Z",
+                "message": "192.0.2.10 - - [01/Dec/2026:12:00:00 +0000] \"-\" 408 - \"-\" \"-\"",
+                "service": "example", "logtype": "access", "source": "live",
+                "vm": "example.test", "log_file": "access.2026-12-01.log",
+                "client_ip": "192.0.2.10", "status": 408,
+              })
+
+  - name: garbage line, live, is sent at the time it was read
+    inputs:
+      - insert_at: to_record
+        type: vrl
+        source: |
+          .message = "not a log line"
+          .file = "/srv/logs/access.2026-12-01.log"
+          .timestamp = t'2026-12-02T03:04:05.678Z'
+    outputs:
+      - extract_from: sort.send
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {
+                "timestamp": "2026-12-02T03:04:05.678Z",
+                "message": "not a log line",
+                "service": "example", "logtype": "access", "source": "live",
+                "vm": "example.test", "log_file": "access.2026-12-01.log",
+                "parse_error": "not combined log format",
+              })
+
+  - name: garbage line, backfill, is rejected
+    no_outputs_from: [sort.send]
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: 'not a log line'
+          logship.source: legacy
+          logship.logtype: access
+          logship.log_file: legacy-test
+          logship.format: combined
+    outputs:
+      - extract_from: sort.reject
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(%reject, "parse_error")
+              assert_eq!(.source, "legacy")
+
+  - name: Apache 2.4 default error line
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: '[Wed Dec 02 11:00:00.123456 2026] [core:error] [pid 12:tid 140234] [client 192.0.2.1:5678] AH00128: File does not exist: /srv/static/x'
+          file: /srv/logs/error.2026-12-02.log
+    outputs:
+      - extract_from: sort.send
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {
+                "timestamp": "2026-12-02T11:00:00.123456Z",
+                "message": "[Wed Dec 02 11:00:00.123456 2026] [core:error] [pid 12:tid 140234] [client 192.0.2.1:5678] AH00128: File does not exist: /srv/static/x",
+                "service": "example", "logtype": "error", "source": "live",
+                "vm": "example.test", "log_file": "error.2026-12-02.log",
+                "level": "error", "module": "core",
+              })
+
+  - name: error line with no module
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: '[Wed Dec 02 11:00:00.000000 2026] [:notice] [pid 1:tid 1] something'
+          file: /srv/logs/error.2026-12-02.log
+    outputs:
+      - extract_from: sort.send
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.timestamp, "2026-12-02T11:00:00Z")
+              assert_eq!(.level, "notice")
+              assert!(!exists(.module))
+
+  - name: common-format line, backfill --format common
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: '192.0.2.10 - - [01/Dec/2025:12:00:00 +0000] "GET /old HTTP/1.0" 200 512'
+          logship.source: legacy
+          logship.logtype: access
+          logship.log_file: legacy-test
+          logship.format: common
+    outputs:
+      - extract_from: sort.send
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {
+                "timestamp": "2025-12-01T12:00:00Z",
+                "message": "192.0.2.10 - - [01/Dec/2025:12:00:00 +0000] \"GET /old HTTP/1.0\" 200 512 \"-\" \"-\"",
+                "service": "example", "logtype": "access", "source": "legacy",
+                "vm": "example.test", "log_file": "legacy-test",
+                "client_ip": "192.0.2.10", "method": "GET", "path": "/old",
+                "protocol": "HTTP/1.0", "status": 200, "bytes": 512,
+              })
+
+  - name: line over 16 KiB is dropped
+    no_outputs_from: [sort.send]
+    inputs:
+      - insert_at: to_record
+        type: vrl
+        source: |
+          a = "aaaaaaaaaaaaaaaa"
+          a = a + a + a + a + a + a + a + a
+          a = a + a + a + a + a + a + a + a
+          a = a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a
+          .message = "192.0.2.10 - - [01/Dec/2026:12:00:00 +0000] \"GET /" + a + " HTTP/1.1\" 414 - \"-\" \"-\""
+          .file = "/srv/logs/access.2026-12-01.log"
+    outputs:
+      - extract_from: sort.reject
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(%reject, "too_long")
+
+  - name: legacy line with an unreadable time is rejected
+    no_outputs_from: [sort.send]
+    inputs:
+      - insert_at: to_record
+        type: log
+        log_fields:
+          message: '192.0.2.10 - - [99/Foo/2025:12:00:00 +0000] "GET /old HTTP/1.0" 200 512'
+          logship.source: legacy
+          logship.logtype: access
+          logship.log_file: legacy-test
+          logship.format: common
+    outputs:
+      - extract_from: sort.reject
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(%reject, "no_time")
+              assert_eq!(%line, "192.0.2.10 - - [99/Foo/2025:12:00:00 +0000] \"GET /old HTTP/1.0\" 200 512")
