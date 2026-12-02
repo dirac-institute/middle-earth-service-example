@@ -190,8 +190,9 @@ Environment variables:
 ## Troubleshooting
 
 - **Nothing arrives on the gadget:** `podman logs <service>-logship`. A wrong
-  password shows as `HTTP error` with status 401, retried every few minutes;
-  fix the file on shire and restart logship, and the buffered lines go out.
+  password shows as `Retrying after response. reason=Custom retry strategy:
+  Unauthorized`, retried every few minutes; fix the file on shire and
+  restart logship, and the buffered lines go out.
 - **Every `client_ip` is the same private address:** the VM's reverse proxy
   isn't sending `X-Forwarded-For`, or connects from somewhere other than the
   container's gateway. `start.sh` logs nothing about it; check

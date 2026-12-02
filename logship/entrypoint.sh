@@ -60,7 +60,10 @@ run() {
     [ -w "$LOGS" ] || die "$LOGS isn't writable, so old files can't be pruned (LOG_DIR in .env)"
     prune
     ( while sleep 3600; do prune; done ) &
-    exec vector --quiet --config "$CONF/common.yaml" --config "$CONF/run.yaml"
+    # Stop within podman's 10 s, even while a batch is being retried: what
+    # isn't sent yet is in the disk buffer, and the checkpoints are saved.
+    exec vector --quiet --graceful-shutdown-limit-secs 5 \
+        --config "$CONF/common.yaml" --config "$CONF/run.yaml"
 }
 
 # send SOURCE LOGTYPE NAME FORMAT DRY: lines on stdin through backfill.yaml.
@@ -124,7 +127,7 @@ backfill() {
 
 summary() {
     local dry="$1" sent rejects first last old cutoff verb=sent
-    [ "$dry" = 1 ] && verb="would be sent"
+    [ "$dry" = 1 ] && verb="to send"
     sent=$(wc -l < "$LOGSHIP_WORK/sent.ndjson")
     rejects=$(wc -l < "$LOGSHIP_WORK/rejects.ndjson")
     # Times are all RFC 3339 in UTC, so they sort as text.
@@ -137,7 +140,7 @@ summary() {
     echo
     echo "== logship backfill: $LOGSHIP_NAME ($LOGSHIP_LOGTYPE, $LOGSHIP_FORMAT format) =="
     echo "  lines read:          $((sent + rejects))"
-    echo "  records $verb: $sent"
+    printf '  %-20s %s\n' "records $verb:" "$sent"
     echo "  rejected:            $rejects"
     if [ "$rejects" -gt 0 ]; then
         grep -o '"reason":"[a-z_]*"' "$LOGSHIP_WORK/rejects.ndjson" | cut -d'"' -f4 \
