@@ -4,12 +4,13 @@
 #
 # Apache serves static files and proxies API requests to a Python backend,
 # all in one container on port 8080. The VM's reverse proxy handles TLS
-# termination and routes traffic here. A second container, `monitoring`,
-# reports the VM's CPU, memory and disks on port 9110 for the gadget monitor.
+# termination and routes traffic here. Two more containers are the same on
+# every service: `monitoring` reports the VM's CPU, memory and disks on port
+# 9110 for the gadget monitor, and `logship` sends Apache's logs to it.
 #
-# SVC_USER, SVC_UID, SVC_GID, and SVC_FQDN must be set in .env in production
-# (written by init.sh from IT's /root/VM.set). There are no defaults; missing
-# values will cause podman compose to fail.
+# SVC_USER, SVC_UID, SVC_GID, SVC_FQDN, LOG_DIR and LOGSHIP_STATE_DIR must be
+# set in .env in production (written by init.sh from IT's /root/VM.set).
+# There are no defaults; missing values will cause podman compose to fail.
 
 services:
   app:
@@ -27,6 +28,9 @@ services:
       SERVER_NAME: "${SVC_FQDN}"
     ports:
       - "127.0.0.1:8080:8080"
+    volumes:
+      # Apache's day files, which logship reads (apache/httpd.conf).
+      - "${LOG_DIR}:/srv/logs:z"
     restart: unless-stopped
     user: "${SVC_UID}:${SVC_GID}"
     labels:
@@ -43,3 +47,20 @@ services:
     container_name: example-service-vm
     labels:
       idac.service: example-service-vm
+
+  # Ships Apache's logs to the gadget monitor (logship/README.md). Copied
+  # unchanged from this repo into every service; its settings live in
+  # logship/compose.yaml.
+  logship:
+    extends:
+      file: logship/compose.yaml
+      service: logship
+    build: logship
+    container_name: example-logship
+    environment:
+      # This service's `name` in the gadget monitor's config/service_vms.toml.
+      LOGSHIP_SERVICE: example
+    volumes:
+      - "/service/shire/example/secrets/logship-ingest-password:/run/secrets/logship-ingest-password:ro"
+    labels:
+      idac.service: example-logship

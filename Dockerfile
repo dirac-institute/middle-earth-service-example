@@ -20,7 +20,12 @@ COPY app/server.py /srv/app/server.py
 COPY app/static/   /srv/static/
 
 COPY apache/httpd.conf /usr/local/apache2/conf/extra/httpd-custom.conf
-RUN sed -i 's/^Listen 80$/#Listen 80/' /usr/local/apache2/conf/httpd.conf && \
+# Our access log replaces the image's (stdout, common format), so there's
+# exactly one; see apache/httpd.conf.
+RUN sed -i -e 's/^Listen 80$/#Listen 80/' \
+        -e 's|^\( *\)CustomLog /proc/self/fd/1 common|\1#CustomLog /proc/self/fd/1 common|' \
+        /usr/local/apache2/conf/httpd.conf && \
+    grep -q '^ *#CustomLog /proc/self/fd/1 common' /usr/local/apache2/conf/httpd.conf && \
     echo 'Include conf/extra/httpd-custom.conf' >> /usr/local/apache2/conf/httpd.conf
 
 COPY start.sh /usr/local/bin/start.sh

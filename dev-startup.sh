@@ -16,8 +16,16 @@ export SVC_USER=dev-svc
 export SVC_UID="$(id -u)"
 export SVC_GID="$(id -g)"
 export SVC_FQDN=localhost
+# Apache's logs and logship's state, kept between runs.
+export LOG_DIR="$PWD/dev-data/logs"
+export LOGSHIP_STATE_DIR="$PWD/dev-data/logship"
+mkdir -p "$LOG_DIR" "$LOGSHIP_STATE_DIR"
+# logship sends to a local VictoriaLogs (compose.dev.yaml), which takes any
+# password.
+[ -s dev-data/logship-ingest-password ] || echo dev > dev-data/logship-ingest-password
 
-docker compose up -d --build
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build
 echo
 echo "Running at http://localhost:8080/"
-echo "Stop with: docker compose down"
+echo "Logs, stored as the gadget would store them: http://localhost:9428/select/vmui/"
+echo "Stop with: docker compose -f compose.yaml -f compose.dev.yaml down"
