@@ -1,0 +1,9 @@
+# Just enough around common.yaml for `vector test` (entrypoint.sh test).
+sources:
+  stub:
+    type: stdin
+transforms:
+  lines:
+    type: remap
+    inputs: [stub]
+    source: "."

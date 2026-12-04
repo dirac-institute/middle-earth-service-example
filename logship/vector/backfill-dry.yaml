@@ -1,0 +1,9 @@
+# --dry-run: the records that would be sent, in place of the sink to the
+# gadget (entrypoint.sh prints five of them).
+sinks:
+  records:
+    type: file
+    inputs: [sort.send]
+    path: "${LOGSHIP_WORK}/records.ndjson"
+    encoding:
+      codec: json

@@ -1,0 +1,45 @@
+# The backfill's sink to the gadget, left out by --dry-run (entrypoint.sh).
+# Like run.yaml's, but with a memory buffer, and a refused batch is given up
+# on rather than retried for ever.
+
+secret:
+  run:
+    type: directory
+    path: /run/secrets
+    remove_trailing_whitespace: true
+
+sinks:
+  gadget:
+    type: http
+    inputs: [sort.send]
+    uri: "${LOGSHIP_URL}"
+    method: post
+    auth:
+      strategy: basic
+      user: "${LOGSHIP_SERVICE}"
+      password: "SECRET[run.logship-ingest-password]"
+    compression: gzip
+    encoding:
+      codec: json
+    framing:
+      method: newline_delimited
+    batch:
+      max_bytes: 4194304
+      max_events: 10000
+      timeout_secs: 10
+    # At most 2 requests at once, so a big backfill doesn't swamp the gadget
+    # VM's 2 CPUs. A 401 or any other 4xx isn't retried: the batch is lost
+    # and entrypoint.sh reports it. Retries: 16 for backfill (backing off to
+    # 5 min, about 25 min of an unreachable gadget), 2 for check (entrypoint.sh).
+    request:
+      concurrency: 2
+      timeout_secs: 60
+      retry_attempts: ${LOGSHIP_RETRY_ATTEMPTS}
+      retry_max_duration_secs: 300
+      headers:
+        Content-Type: application/x-ndjson
+    buffer:
+      type: memory
+      max_events: 20000
+      when_full: block
+

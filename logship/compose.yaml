@@ -1,0 +1,23 @@
+# logship's compose settings, shared by every service repo that copies this
+# folder. A repo's own compose.yaml pulls them in with `extends` and adds its
+# build context, container name, service name, password and labels (see
+# README.md, "Adding it to a service"). Not a compose project on its own.
+# `extends` and the build context in the repo's own entry: see
+# monitoring/compose.yaml for why.
+
+services:
+  logship:
+    image: localhost/logship:latest
+    init: true
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      LOGSHIP_URL: https://gadget.astro.washington.edu/insert/jsonline
+      LOGSHIP_VM: "${SVC_FQDN}"
+      LOGSHIP_KEEP_DAYS: "30"
+      TZ: UTC
+    volumes:
+      # Read-write, to prune old files. Lowercase :z: the app mounts it too.
+      - "${LOG_DIR}:/srv/logs:z"
+      # Vector's checkpoints and disk buffer, and backfill summaries.
+      - "${LOGSHIP_STATE_DIR}:/var/lib/logship:Z"
+    restart: unless-stopped
