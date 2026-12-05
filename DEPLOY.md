@@ -39,6 +39,7 @@ Then register the VM with the gadget monitor; see "Monitoring" below.
 | `compose.yaml` | Two services: `app` (Apache + Gunicorn in one container on port 8080) and `monitoring` (the VM's CPU, memory and disks on port 9110). |
 | `app/server.py` | Flask application with one API endpoint (`GET /api/hello`). |
 | `app/static/index.html` | Static HTML page served directly by Apache. |
+| `systemd/podman-restart.service.d/` | systemd drop-in that `init.sh` copies to `/etc/systemd/system/`, so the containers start only after the NFS mounts (see "Boot persistence"). |
 | `apache/httpd.conf` | Apache virtual host: plain HTTP on 8080, static files from `/srv/static`, `/api/` proxied to Gunicorn on `127.0.0.1:8000`. |
 | `start.sh` | Container entrypoint: starts Gunicorn in the background, then runs Apache in the foreground. |
 | `monitoring/` | Service VM monitor, copied unchanged from [middle-earth-gadget-monitor](https://github.com/dirac-institute/middle-earth-gadget-monitor). Its image and compose settings (`monitoring/compose.yaml`, pulled into `compose.yaml` with `extends`). See `monitoring/README.md`. |
@@ -252,25 +253,19 @@ fails the whole `podman-restart.service`, and systemd then kills the other
 containers' `conmon`, so podman loses track of them too. This happened on
 middle-earth-gpu after a reboot on 2026-11-19, with `/service/shire`.
 
-So `init.sh` gives the unit a drop-in,
-`/etc/systemd/system/podman-restart.service.d/10-wait-for-network-mounts.conf`,
-that orders it after `remote-fs.target`. systemd reaches that target once
-every network mount in `/etc/fstab` is mounted. That covers `/service/shire`
-and any other share a service's compose file uses, without listing them.
-It is `Wants=`, not `Requires=`: if a mount fails, podman still tries to start
-the containers, as it would without the drop-in.
+So `init.sh` copies the drop-in
+`systemd/podman-restart.service.d/10-wait-for-network-mounts.conf` from this
+repo to `/etc/systemd/system/podman-restart.service.d/`. It orders the unit
+after `remote-fs.target`, which systemd reaches once every network mount in
+`/etc/fstab` is mounted. That covers `/service/shire` and any other share a
+service's compose file uses, without listing them. It is `Wants=`, not
+`Requires=`: if a mount fails, podman still tries to start the containers, as
+it would without the drop-in. To change it, edit the file in the repo and
+re-run `init.sh`.
 
-`init.sh` then checks each network mount in `/etc/fstab` and warns about any
-that boot won't wait for:
-
-- **`nofail` or `noauto` mounts.** systemd leaves these out of
-  `remote-fs.target`. If a container needs one, ask IT to drop the option or
-  to make it `x-systemd.automount`.
-- **`x-systemd.automount` mounts are fine.** The automount point exists early
-  in boot, and reading under it waits until the share is mounted.
-
-Shares mounted some other way (by autofs, or by hand) are not in `/etc/fstab`,
-so neither the drop-in nor the check knows about them.
+systemd leaves `nofail` and `noauto` fstab entries out of `remote-fs.target`,
+and doesn't know about shares mounted by autofs or by hand, so boot won't wait
+for those.
 
 If containers are missing after a boot, check
 `systemctl status podman-restart.service` and `journalctl -b -u podman-restart`.
