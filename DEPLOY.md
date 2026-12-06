@@ -38,12 +38,13 @@ needs the service's ingest password on shire before it can send anything; see
 | File | Role |
 |---|---|
 | `/root/VM.set` (not in the repo) | Written by IT when the VM is provisioned. The source of truth for the service account name, uid, and gid. |
-| `init.sh` | Host-level only: reads the service account from `/root/VM.set` and checks it exists on the VM, installs podman + podman-compose, enables `podman-restart.service`, creates the log and logship directories, writes `.env`. Idempotent; safe to re-run. |
+| `init.sh` | Host-level only: reads the service account from `/root/VM.set` and checks it exists on the VM, installs podman + podman-compose, enables `podman-restart.service` and makes it wait for NFS mounts at boot, creates the log and logship directories, writes `.env`. Idempotent; safe to re-run. |
 | `Dockerfile` | Apache httpd 2.4 + Python 3 + Flask/Gunicorn in one image. Apache serves static files and reverse-proxies `/api/` to Gunicorn. |
 | `start.sh` | Container entrypoint: finds the address the VM's reverse proxy connects from, starts Gunicorn in the background, then runs Apache in the foreground. |
 | `compose.yaml` | Three services: `app` (Apache + Gunicorn in one container on port 8080), `monitoring` (the VM's CPU, memory and disks on port 9110) and `logship` (Apache's logs to the gadget monitor). |
 | `app/server.py` | Flask application with one API endpoint (`GET /api/hello`). |
 | `app/static/index.html` | Static HTML page served directly by Apache. |
+| `systemd/podman-restart.service.d/` | systemd drop-in that `init.sh` copies to `/etc/systemd/system/`, so the containers start only after the NFS mounts (see "Boot persistence"). |
 | `apache/httpd.conf` | Apache virtual host: plain HTTP on 8080, static files from `/srv/static`, `/api/` proxied to Gunicorn on `127.0.0.1:8000`. The real client address (`mod_remoteip`) and one access and one error log per UTC day in `/srv/logs`. |
 | `monitoring/` | Service VM monitor, copied unchanged from [middle-earth-gadget-monitor](https://github.com/dirac-institute/middle-earth-gadget-monitor). Its image and compose settings (`monitoring/compose.yaml`, pulled into `compose.yaml` with `extends`). See `monitoring/README.md`. |
 | `logship/` | Sends Apache's logs to the gadget monitor. Its canonical copy is this one; every service copies it unchanged. Settings in `logship/compose.yaml`, pulled in with `extends`. See `logship/README.md`. |
@@ -165,7 +166,8 @@ Key things to know:
 - **podman-compose** is the compose frontend. It reads the same `compose.yaml`
   format as `docker compose`. Install it from EPEL; `init.sh` handles this.
 - **podman-restart.service** must be enabled for `restart: unless-stopped` to
-  survive a VM reboot. `init.sh` enables it.
+  survive a VM reboot. `init.sh` enables it, and makes it wait for the VM's
+  NFS mounts (see "Boot persistence").
 - **The VM's reverse proxy** handles TLS termination and firewall rules.
   The container listens on `127.0.0.1:8080` and does not need to manage TLS or
   open ports itself.
@@ -290,3 +292,29 @@ running one twice stores its records twice.
 
 `restart: unless-stopped` only survives reboot if `podman-restart.service` is
 enabled, which `init.sh` does.
+
+By default that unit waits only for the network, not for NFS. If a container
+bind-mounts a path on a share that isn't mounted yet, it fails to start; that
+fails the whole `podman-restart.service`, and systemd then kills the other
+containers' `conmon`, so podman loses track of them too. This happened on
+middle-earth-gpu after a reboot on 2026-11-19, with `/service/shire`.
+
+So `init.sh` copies the drop-in
+`systemd/podman-restart.service.d/10-wait-for-network-mounts.conf` from this
+repo to `/etc/systemd/system/podman-restart.service.d/`. It orders the unit
+after `remote-fs.target`, which systemd reaches once every network mount in
+`/etc/fstab` is mounted. That covers `/service/shire` and any other share a
+service's compose file uses, without listing them. It is `Wants=`, not
+`Requires=`: if a mount fails, podman still tries to start the containers, as
+it would without the drop-in. To change it, edit the file in the repo and
+re-run `init.sh`.
+
+systemd leaves `nofail` and `noauto` fstab entries out of `remote-fs.target`,
+and doesn't know about shares mounted by autofs or by hand, so boot won't wait
+for those.
+
+If containers are missing after a boot, check
+`systemctl status podman-restart.service` and `journalctl -b -u podman-restart`.
+The journal should show the NFS mounts (`service-shire.mount` and others)
+mounted, and `Reached target remote-fs.target`, before `podman-restart`
+starts.

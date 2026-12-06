@@ -244,7 +244,9 @@ the AI do them over SSH to the VM:
 
 8. **Survives a restart.** `sudo reboot` the VM. After it comes back, check
    that `podman ps` shows the containers running again (this confirms
-   `podman-restart.service` is working).
+   `podman-restart.service` is working), and that `journalctl -b` shows the
+   NFS mounts mounted before `podman-restart` started (DEPLOY.md, "Boot
+   persistence").
 
 9. **Compare against the legacy service.** If possible, run the same client
    operations against both the legacy host and the new VM. The responses
