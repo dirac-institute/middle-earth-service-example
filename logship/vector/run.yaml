@@ -1,0 +1,69 @@
+# Run mode: follow the app's log files and ship every line (logship/README.md).
+
+data_dir: /var/lib/logship
+
+sources:
+  lines:
+    type: file
+    include:
+      - /srv/logs/access.*.log
+      - /srv/logs/error.*.log
+    # A file logship hasn't seen is read from its first line, so a day's file
+    # created while logship was down isn't skipped. Checkpoints in data_dir
+    # keep a restart from reading anything twice.
+    read_from: beginning
+    # Lines up to this reach to_record, which drops those over 16 KiB with a
+    # warning; longer ones are dropped (and logged) by the source itself.
+    max_line_bytes: 1048576
+
+secret:
+  run:
+    type: directory
+    path: /run/secrets
+    remove_trailing_whitespace: true
+
+sinks:
+  gadget:
+    type: http
+    inputs: [sort.send]
+    uri: "${LOGSHIP_URL}"
+    method: post
+    auth:
+      strategy: basic
+      user: "${LOGSHIP_SERVICE}"
+      password: "SECRET[run.logship-ingest-password]"
+    compression: gzip
+    encoding:
+      codec: json
+    framing:
+      method: newline_delimited
+    # C3: at most 4 MiB uncompressed or 10,000 records, at least every 10 s.
+    # Gzipped, a batch is far under the gadget's 8 MiB limit, so a 413 can't
+    # happen and isn't handled.
+    batch:
+      max_bytes: 4194304
+      max_events: 10000
+      timeout_secs: 10
+    # C8: retry everything but a 2xx or another 4xx, backing off to 5 min,
+    # forever. A 401 is retried too, so lines wait in the buffer until the
+    # password is fixed. Connection errors and timeouts are always retried.
+    request:
+      timeout_secs: 60
+      retry_max_duration_secs: 300
+      headers:
+        Content-Type: application/x-ndjson
+    retry_strategy:
+      type: custom
+      status_codes: [401, 408, 429, 500, 502, 503, 504]
+    # Lines wait here while the gadget is down. Full, it stops reading the
+    # files, which are still on disk to catch up from.
+    buffer:
+      type: disk
+      max_size: 1073741824
+      when_full: block
+
+  # Lines over 16 KiB (to_record logged them).
+  dropped:
+    type: blackhole
+    inputs: [sort.reject]
+    print_interval_secs: 0

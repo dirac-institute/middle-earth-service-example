@@ -4,9 +4,11 @@ A template for deploying containerized services on UW DiRAC VM infrastructure.
 
 This repo is a working "hello world" — Apache serving static files and
 reverse-proxying a Python API, all in one container — that demonstrates the
-deployment pattern all DiRAC VM services should follow. Next to it runs the
-**service VM monitor** (`monitoring/`), a small container that reports the VM's
-CPU, memory and disks to the DiRAC gadget monitor. Every service carries it. It is meant to be read
+deployment pattern all DiRAC VM services should follow. Next to it run two
+small containers that every service carries: the **service VM monitor**
+(`monitoring/`), which reports the VM's CPU, memory and disks to the DiRAC
+gadget monitor, and **logship** (`logship/`), which sends Apache's logs
+there. It is meant to be read
 by you *and* by an AI coding assistant. Together, you use it to turn a legacy
 service into a standalone repo that deploys the same way.
 
@@ -152,6 +154,10 @@ Here is an example prompt:
 > - The `monitoring/` folder, copied unchanged, and its `monitoring:` entry
 >   in `compose.yaml` (change only `container_name` and `labels`), so the
 >   gadget monitor can see the VM's CPU, memory and disks
+> - The `logship/` folder, copied unchanged, its `logship:` entry in
+>   `compose.yaml` (change the service name, `container_name`, the
+>   password's path and `labels`), and Apache logging the way
+>   `apache/httpd.conf` does, so the gadget monitor gets the web logs
 >
 > **What to figure out from the legacy service:**
 > - What packages and dependencies it needs
@@ -220,22 +226,34 @@ the AI do them over SSH to the VM:
 
    Every `source` should report `1`.
 
-6. **Secrets are not baked in.** `podman inspect <container>` — check the
+6. **The logs reach the gadget.** Once the service is registered
+   (`logship/README.md`, "Registering a service"):
+
+   ```bash
+   podman compose run --rm -T logship check
+   ```
+
+   Then ask the gadget admin whether your requests from step 4 arrived with
+   your client machine's address as `client_ip`.
+
+7. **Secrets are not baked in.** `podman inspect <container>` — check the
    mounts section shows your secrets directory bind-mounted read-only.
    `podman exec <container> cat /path/to/secret` should work (the mount is
    there), but `podman history <image>` should show no COPY or ADD of
    secret files.
 
-7. **Survives a restart.** `sudo reboot` the VM. After it comes back, check
+8. **Survives a restart.** `sudo reboot` the VM. After it comes back, check
    that `podman ps` shows the containers running again (this confirms
    `podman-restart.service` is working), and that `journalctl -b` shows the
    NFS mounts mounted before `podman-restart` started (DEPLOY.md, "Boot
    persistence").
 
-8. **Compare against the legacy service.** If possible, run the same client
+9. **Compare against the legacy service.** If possible, run the same client
    operations against both the legacy host and the new VM. The responses
    should be equivalent. Differences here reveal config or dependencies
-   that were missed during containerization.
+   that were missed during containerization. If the legacy service has old
+   Apache logs worth keeping, this is the time to backfill them
+   (`logship/README.md`, "Backfill").
 
 If any check fails, fix it in the repo (not by hand on the VM), rebuild, and
 re-test. The whole point of this pattern is that the repo *is* the
@@ -258,5 +276,7 @@ for dev or test VMs.
   service.
 - **`monitoring/README.md`** — the service VM monitor: what it reports and
   why its compose settings are what they are.
+- **`logship/README.md`** — sending the web logs to the gadget monitor:
+  registering a service, backfilling old logs, and how delivery works.
 - **`SECRETS.md`** — how secrets are handled, the `root_squash` ownership
   story, and permissions.
