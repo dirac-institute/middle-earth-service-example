@@ -7,7 +7,9 @@
 # termination and routes traffic here. A second container, `monitoring`,
 # reports the VM's CPU, memory and disks on port 9110 for the gadget monitor.
 #
-# SVC_USER, SVC_UID, SVC_GID, and SVC_FQDN must be set in .env in production
+# A third, `logship`, sends Apache's logs to the gadget monitor.
+#
+# SVC_USER, SVC_UID, SVC_GID, SVC_FQDN and LOG_DIR must be set in .env in production
 # (written by init.sh from IT's /root/VM.set). There are no defaults; missing
 # values will cause podman compose to fail.
 
@@ -25,10 +27,14 @@ services:
     hostname: "${SVC_FQDN}"
     environment:
       SERVER_NAME: "${SVC_FQDN}"
+      TZ: UTC
     ports:
       - "127.0.0.1:8080:8080"
     restart: unless-stopped
     user: "${SVC_UID}:${SVC_GID}"
+    volumes:
+      # Apache writes its logs here, logship sends them on (logship/README.md).
+      - "${LOG_DIR}:/srv/logs:z"
     labels:
       idac.service: example-app
 
@@ -43,3 +49,21 @@ services:
     container_name: example-service-vm
     labels:
       idac.service: example-service-vm
+
+  # Sends Apache's logs to the gadget monitor (logship/README.md). Its shared
+  # settings are in logship/compose.yaml; what is particular to this service
+  # is here.
+  logship:
+    extends:
+      file: logship/compose.yaml
+      service: logship
+    build: logship
+    container_name: example-logship
+    environment:
+      # This service's name at the gadget monitor (its config/service_vms.toml).
+      LOGSHIP_SERVICE: example
+    volumes:
+      # The ingest password, logship-ingest-password (SECRETS.md).
+      - "/service/shire/example/secrets:/secrets:ro"
+    labels:
+      idac.service: example-logship

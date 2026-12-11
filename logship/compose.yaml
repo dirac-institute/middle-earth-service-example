@@ -1,0 +1,22 @@
+# logship's compose settings, the same in every service repo that copies this
+# folder. A service's own compose.yaml pulls them in with `extends` and adds
+# its build context, container name, service name and secrets mount
+# (README.md, "Adding it to a service"). Not a compose project on its own.
+
+services:
+  logship:
+    image: localhost/logship:latest
+    # A small init process as PID 1, so `podman stop` stops logship at once
+    # (Python as PID 1 ignores SIGTERM, and podman waits 10 s, then kills it).
+    init: true
+    # Runs as the service account, so it can read the password on the
+    # root_squash NFS share and write the log directory.
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      LOGSHIP_VM: "${SVC_FQDN}"
+      TZ: UTC
+    volumes:
+      # The log directory Apache writes into (init.sh creates it; LOG_DIR in
+      # .env). :z lets both containers use it under SELinux.
+      - "${LOG_DIR}:/srv/logs:z"
+    restart: unless-stopped

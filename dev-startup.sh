@@ -16,8 +16,12 @@ export SVC_USER=dev-svc
 export SVC_UID="$(id -u)"
 export SVC_GID="$(id -g)"
 export SVC_FQDN=localhost
+# Apache's logs, in the repo (gitignored). logship isn't started: there is
+# no ingest password on a laptop (logship/README.md has how to try it).
+export LOG_DIR="$PWD/logs"
+mkdir -p "$LOG_DIR"
 
-docker compose up -d --build
+docker compose up -d --build app monitoring
 echo
 echo "Running at http://localhost:8080/"
 echo "Stop with: docker compose down"
