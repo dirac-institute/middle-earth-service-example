@@ -36,7 +36,7 @@ get the service's log password from its admin (see "Logs" below).
 | `/root/VM.set` (not in the repo) | Written by IT when the VM is provisioned. The source of truth for the service account name, uid, and gid. |
 | `init.sh` | Host-level only: reads the service account from `/root/VM.set` and checks it exists on the VM, installs podman + podman-compose, creates the Apache log directory, enables `podman-restart.service` and makes it wait for NFS mounts at boot, writes `.env`. Idempotent; safe to re-run. |
 | `Dockerfile` | Apache httpd 2.4 + Python 3 + Flask/Gunicorn in one image. Apache serves static files and reverse-proxies `/api/` to Gunicorn. |
-| `start.sh` | Container entrypoint: starts Gunicorn in the background, then runs Apache in the foreground. |
+| `start.sh` | Container entrypoint: finds the address of the VM's reverse proxy as the container sees it (for the real client address in the logs), starts Gunicorn in the background, then runs Apache in the foreground. |
 | `compose.yaml` | Three services: `app` (Apache + Gunicorn in one container on port 8080), `monitoring` (the VM's CPU, memory and disks on port 9110) and `logship` (sends Apache's logs to the gadget monitor). |
 | `app/server.py` | Flask application with one API endpoint (`GET /api/hello`). |
 | `app/static/index.html` | Static HTML page served directly by Apache. |

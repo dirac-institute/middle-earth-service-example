@@ -49,8 +49,10 @@ waiting 10 seconds between requests.
 
 2. Make Apache write the day files. Copy the `LoadModule remoteip_module`,
    `RemoteIP...`, `LogFormat`, `CustomLog` and `ErrorLog` lines from this
-   repo's `apache/httpd.conf`. The log format is fixed by the gadget monitor
-   (it parses the lines for its reports), so don't change it.
+   repo's `apache/httpd.conf`, and the lines that set `REMOTEIP_PROXY` from
+   `start.sh` (they must run before Apache starts). The log format is fixed
+   by the gadget monitor (it parses the lines for its reports), so don't
+   change it.
 
 3. Have `init.sh` create `LOG_DIR` and write it to `.env` (copy the "Log
    directory" section from this repo's `init.sh`).
