@@ -1,3 +1,5 @@
 secrets/
 # Written per-host by init.sh; must never be shared between hosts.
 .env
+# dev-startup.sh: local Apache logs and a dummy logship password.
+dev-data/

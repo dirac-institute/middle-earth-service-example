@@ -6,7 +6,8 @@ This repo is a working "hello world" — Apache serving static files and
 reverse-proxying a Python API, all in one container — that demonstrates the
 deployment pattern all DiRAC VM services should follow. Next to it runs the
 **service VM monitor** (`monitoring/`), a small container that reports the VM's
-CPU, memory and disks to the DiRAC gadget monitor. Every service carries it. It is meant to be read
+CPU, memory and disks to the DiRAC gadget monitor, and **logship**
+(`logship/`), which sends it Apache's logs. Every service carries both. It is meant to be read
 by you *and* by an AI coding assistant. Together, you use it to turn a legacy
 service into a standalone repo that deploys the same way.
 
@@ -152,6 +153,10 @@ Here is an example prompt:
 > - The `monitoring/` folder, copied unchanged, and its `monitoring:` entry
 >   in `compose.yaml` (change only `container_name` and `labels`), so the
 >   gadget monitor can see the VM's CPU, memory and disks
+> - The `logship/` folder, copied unchanged, its `logship:` entry in
+>   `compose.yaml`, and the logging lines in `apache/httpd.conf`
+>   (`logship/README.md`, "Adding it to a service"), so the gadget monitor
+>   receives the service's Apache logs
 >
 > **What to figure out from the legacy service:**
 > - What packages and dependencies it needs
@@ -220,19 +225,30 @@ the AI do them over SSH to the VM:
 
    Every `source` should report `1`.
 
-6. **Secrets are not baked in.** `podman inspect <container>` — check the
+6. **Logs reach the gadget monitor.** Once the service's ingest password is
+   on shire (`logship/README.md`, "Registering with the gadget"):
+
+   ```bash
+   podman compose run --rm -T logship check
+   ```
+
+   It should print `OK`. Then request a page from outside the VM and look at
+   the newest line of `access.<today>.log` in `LOG_DIR` (`.env` has the
+   path): it should start with your own address, not a `10.` one.
+
+7. **Secrets are not baked in.** `podman inspect <container>` — check the
    mounts section shows your secrets directory bind-mounted read-only.
    `podman exec <container> cat /path/to/secret` should work (the mount is
    there), but `podman history <image>` should show no COPY or ADD of
    secret files.
 
-7. **Survives a restart.** `sudo reboot` the VM. After it comes back, check
+8. **Survives a restart.** `sudo reboot` the VM. After it comes back, check
    that `podman ps` shows the containers running again (this confirms
    `podman-restart.service` is working), and that `journalctl -b` shows the
    NFS mounts mounted before `podman-restart` started (DEPLOY.md, "Boot
    persistence").
 
-8. **Compare against the legacy service.** If possible, run the same client
+9. **Compare against the legacy service.** If possible, run the same client
    operations against both the legacy host and the new VM. The responses
    should be equivalent. Differences here reveal config or dependencies
    that were missed during containerization.
@@ -258,5 +274,7 @@ for dev or test VMs.
   service.
 - **`monitoring/README.md`** — the service VM monitor: what it reports and
   why its compose settings are what they are.
+- **`logship/README.md`** — how Apache's logs get to the gadget monitor, and
+  what to do when they don't.
 - **`SECRETS.md`** — how secrets are handled, the `root_squash` ownership
   story, and permissions.
