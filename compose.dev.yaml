@@ -1,0 +1,15 @@
+# Development only (dev-startup.sh): logship sends to a VictoriaLogs on your
+# laptop instead of the gadget monitor. The query string makes it store
+# records the way the gadget's front door does.
+services:
+  logship:
+    environment:
+      LOGSHIP_URL: "http://victorialogs:9428/insert/jsonline?_stream_fields=service,logtype,source&_time_field=timestamp&_msg_field=message"
+    volumes:
+      # In place of /service/shire/example/secrets.
+      - "./dev-data/secrets:/run/secrets:ro"
+
+  victorialogs:
+    image: docker.io/victoriametrics/victoria-logs:v1.54.0
+    ports:
+      - "127.0.0.1:9428:9428"

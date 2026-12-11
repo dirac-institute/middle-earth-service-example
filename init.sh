@@ -6,7 +6,7 @@
 #   podman compose up -d --build
 #
 # Only host-level concerns live here (checking the service account from IT's
-# /root/VM.set, podman packages, .env). Everything else belongs in the
+# /root/VM.set, podman packages, the log directory, .env). Everything else belongs in the
 # container image. The service account, SSH, and SELinux are provisioned by
 # IT; this script does not change them.
 
@@ -94,6 +94,16 @@ systemctl show -p After podman-restart.service | grep -qw 'remote-fs.target' \
     || die "podman-restart.service is not ordered after remote-fs.target; check $DROPIN_DST"
 echo "  ok   podman-restart.service starts after network mounts (remote-fs.target)"
 
+# ── Log directory ──────────────────────────────────────────────────────────
+echo
+echo "== Log directory =="
+# Apache's day log files, on the VM's own disk so they outlive the containers.
+# Apache writes them and logship reads them, both as the service account
+# (logship/README.md).
+LOG_DIR=/var/log/$SVC_USER/apache
+install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "/var/log/$SVC_USER" "$LOG_DIR"
+echo "  ok   $LOG_DIR owned by $SVC_USER"
+
 # ── Compose environment ────────────────────────────────────────────────────
 echo
 echo "== Compose environment =="
@@ -116,9 +126,11 @@ SVC_USER=$SVC_USER
 SVC_UID=$SVC_UID
 SVC_GID=$SVC_GID
 SVC_FQDN=$FQDN
+LOG_DIR=$LOG_DIR
 EOF
 echo "  ok   SVC_USER=$SVC_USER SVC_UID=$SVC_UID SVC_GID=$SVC_GID written to $ENV_FILE"
 echo "  ok   SVC_FQDN=$FQDN written to $ENV_FILE"
+echo "  ok   LOG_DIR=$LOG_DIR written to $ENV_FILE"
 
 echo
 if [ "$WARNINGS" -gt 0 ]; then

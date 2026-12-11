@@ -10,7 +10,7 @@ ARG SVC_USER
 
 RUN groupadd -g ${SVC_GID} ${SVC_USER} 2>/dev/null || true && \
     useradd -u ${SVC_UID} -g ${SVC_GID} -M -s /sbin/nologin ${SVC_USER} 2>/dev/null || true && \
-    mkdir -p /srv/app /srv/static && \
+    mkdir -p /srv/app /srv/static /srv/logs && \
     chown -R ${SVC_UID}:${SVC_GID} /srv /usr/local/apache2/logs
 
 COPY app/requirements.txt /srv/app/requirements.txt

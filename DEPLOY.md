@@ -26,24 +26,26 @@ curl -s http://localhost:9110/metrics | grep -E 'load1 |filesystem_size|source_s
 # and service_vm_monitor_source_success{source="..."} 1 for all five sources
 ```
 
-Then register the VM with the gadget monitor; see "Monitoring" below.
+Then register the VM with the gadget monitor (see "Monitoring" below), and
+get the service's log password from its admin (see "Logs" below).
 
 ## What each piece does
 
 | File | Role |
 |---|---|
 | `/root/VM.set` (not in the repo) | Written by IT when the VM is provisioned. The source of truth for the service account name, uid, and gid. |
-| `init.sh` | Host-level only: reads the service account from `/root/VM.set` and checks it exists on the VM, installs podman + podman-compose, enables `podman-restart.service` and makes it wait for NFS mounts at boot, writes `.env`. Idempotent; safe to re-run. |
+| `init.sh` | Host-level only: reads the service account from `/root/VM.set` and checks it exists on the VM, installs podman + podman-compose, creates the Apache log directory, enables `podman-restart.service` and makes it wait for NFS mounts at boot, writes `.env`. Idempotent; safe to re-run. |
 | `Dockerfile` | Apache httpd 2.4 + Python 3 + Flask/Gunicorn in one image. Apache serves static files and reverse-proxies `/api/` to Gunicorn. |
-| `start.sh` | Container entrypoint: starts Gunicorn in the background, then runs Apache in the foreground. |
-| `compose.yaml` | Two services: `app` (Apache + Gunicorn in one container on port 8080) and `monitoring` (the VM's CPU, memory and disks on port 9110). |
+| `start.sh` | Container entrypoint: finds the address of the VM's reverse proxy as the container sees it (for the real client address in the logs), starts Gunicorn in the background, then runs Apache in the foreground. |
+| `compose.yaml` | Three services: `app` (Apache + Gunicorn in one container on port 8080), `monitoring` (the VM's CPU, memory and disks on port 9110) and `logship` (sends Apache's logs to the gadget monitor). |
 | `app/server.py` | Flask application with one API endpoint (`GET /api/hello`). |
 | `app/static/index.html` | Static HTML page served directly by Apache. |
 | `systemd/podman-restart.service.d/` | systemd drop-in that `init.sh` copies to `/etc/systemd/system/`, so the containers start only after the NFS mounts (see "Boot persistence"). |
-| `apache/httpd.conf` | Apache virtual host: plain HTTP on 8080, static files from `/srv/static`, `/api/` proxied to Gunicorn on `127.0.0.1:8000`. |
+| `apache/httpd.conf` | Apache virtual host: plain HTTP on 8080, static files from `/srv/static`, `/api/` proxied to Gunicorn on `127.0.0.1:8000`. Logs each request with the real client's address, to one file per day for `logship`. |
 | `start.sh` | Container entrypoint: starts Gunicorn in the background, then runs Apache in the foreground. |
 | `monitoring/` | Service VM monitor, copied unchanged from [middle-earth-gadget-monitor](https://github.com/dirac-institute/middle-earth-gadget-monitor). Its image and compose settings (`monitoring/compose.yaml`, pulled into `compose.yaml` with `extends`). See `monitoring/README.md`. |
-| `dev-startup.sh` | Local development helper for macOS: runs `docker compose` as your own uid/gid, since a laptop has no `VM.set`. |
+| `logship/` | Sends Apache's access and error logs to the gadget monitor: one Python file, its image and compose settings. Copied unchanged into every service. See "Logs" below and `logship/README.md`. |
+| `dev-startup.sh` | Local development helper for macOS: runs `docker compose` as your own uid/gid, since a laptop has no `VM.set`. Adds `compose.dev.yaml`, which points `logship` at a VictoriaLogs on the laptop. |
 | `SECRETS.md` | How secrets are stored, the NFS ownership model, and permissions. |
 
 ## Architecture
@@ -61,6 +63,12 @@ Then register the VM with the gadget monitor; see "Monitoring" below.
   minute) :9110    │    /metrics → this VM's CPU, memory,      │
                    │               disks, load (VM's / at      │
                    │               /host, read-only)           │
+                   └──────────────────────────────────────────┘
+
+  apache's log     ┌──────────────────────────────────────────┐
+  files on the ──► │  logship container                        │ ──► gadget monitor
+  VM (LOG_DIR)     │    reads new lines every 10 s, POSTs      │     (HTTPS)
+                   │    them as JSON records                   │
                    └──────────────────────────────────────────┘
 ```
 
@@ -136,7 +144,11 @@ SVC_USER=astro-myservice
 SVC_UID=NNNNNNN
 SVC_GID=NNNNNNNNNN
 SVC_FQDN=myservice.astro.washington.edu
+LOG_DIR=/var/log/astro-myservice/apache
 ```
+
+`LOG_DIR` is where Apache writes its log files on the VM's own disk;
+`init.sh` creates it, owned by the service account (see "Logs").
 
 The Dockerfile and compose.yaml consume these values via build args and
 environment variables with no hardcoded defaults, so running `podman compose`
@@ -241,6 +253,42 @@ running on its production VM:
 
 A VM that is retired or renamed needs another PR to remove or change its
 entry. Otherwise the dashboard shows it as down.
+
+## Logs
+
+Apache's access and error logs go to the gadget monitor, which keeps them for
+a year and shows them as traffic reports, in Grafana, and to AI assistants.
+`logship/README.md` has the full story; in short:
+
+- **Apache writes one access and one error file per UTC day** to `LOG_DIR`
+  (`/var/log/<service account>/apache`) on the VM's own disk:
+  `access.2026-12-10.log`, `error.2026-12-10.log`. The access log shows the
+  **real client's address**, taken from the `X-Forwarded-For` header the
+  VM's reverse proxy adds (`mod_remoteip`, in `apache/httpd.conf`). Requests
+  still appear in `podman logs` too.
+- **The `logship` container sends new lines to the gadget monitor** every 10
+  seconds, and deletes day files older than 30 days. If the gadget monitor
+  is unreachable the lines wait in the files and are sent when it is back.
+- **It needs a password** from the gadget monitor's admin, at
+  `/service/shire/<service>/secrets/logship-ingest-password`. Until that
+  file exists logship retries and logs an error; the service itself is
+  unaffected. `logship/README.md`, "Registering with the gadget", has the
+  steps.
+
+Check it after deploying:
+
+```bash
+podman compose run --rm -T logship check
+# OK: https://gadget.astro.washington.edu/insert/jsonline accepted a test record from service '...'
+```
+
+**Keep `logship/` identical in every service**, like `monitoring/`. The
+per-service lines are in `compose.yaml`: `container_name`, `LOGSHIP_SERVICE`,
+the secrets mount and `labels`. The log format in `apache/httpd.conf` is
+fixed by the gadget monitor; don't change it.
+
+The log files hold client IP addresses. `LOG_DIR` is mode 0750, readable by
+root and the service account only.
 
 ## Boot persistence
 

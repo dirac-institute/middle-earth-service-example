@@ -1,0 +1,21 @@
+# logship's compose settings, shared by every service repo that copies this
+# folder. A repo's own compose.yaml pulls them in with `extends` and adds its
+# build context, container name, service name, secrets mount and labels (see
+# README.md, "Adding it to a service"). Not a compose project on its own.
+# Why `extends`, and why the build context is in the repo's own entry: see
+# monitoring/compose.yaml.
+
+services:
+  logship:
+    image: localhost/logship:latest
+    init: true
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      LOGSHIP_URL: https://gadget.astro.washington.edu/insert/jsonline
+      LOGSHIP_VM: "${SVC_FQDN}"
+    volumes:
+      # Apache's day files. Read-write: logship keeps its place in a file
+      # here (logship-offsets.json) and deletes files older than 30 days.
+      # Lowercase :z because the Apache container mounts it too.
+      - "${LOG_DIR}:/srv/logs:z"
+    restart: unless-stopped
