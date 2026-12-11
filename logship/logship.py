@@ -33,6 +33,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -131,11 +132,18 @@ def make_record(line, logtype, log_file, source="live"):
 
 # ── Sending ────────────────────────────────────────────────────────────────
 
+# The ingest password, once read. The file is on shire (NFS), the log files
+# are on the VM's own disk: keeping the password in memory means trouble on
+# shire can't stop a running logship from sending.
+password = None
+
+
 def post(records):
     """Send records to the gadget in one request. Raises OSError if it didn't take them."""
-    # Read every time, so a missing or replaced password file is handled like
-    # any other failed send: logged, then retried.
-    password = PASSWORD_FILE.read_text().strip()
+    global password
+    if password is None:
+        # A missing file raises OSError, like any failed send: logged, retried.
+        password = PASSWORD_FILE.read_text().strip()
     login = base64.b64encode(f"{SERVICE}:{password}".encode()).decode()
     # One JSON object per line, gzipped.
     body = gzip.compress("".join(json.dumps(r) + "\n" for r in records).encode())
@@ -145,8 +153,15 @@ def post(records):
         "Content-Encoding": "gzip",
     })
     # Any answer that isn't 2xx raises urllib.error.HTTPError, an OSError.
-    with urllib.request.urlopen(request, timeout=60) as response:
-        response.read()
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            response.read()
+    except urllib.error.HTTPError as err:
+        if err.code == 401:
+            # Refused: the password may have been replaced. Read the file
+            # again on the next try.
+            password = None
+        raise
 
 
 # ── Reading the log files ──────────────────────────────────────────────────

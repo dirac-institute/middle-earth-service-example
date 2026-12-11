@@ -189,11 +189,12 @@ class Posting(unittest.TestCase):
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        password = Path(tmp.name) / "password"
-        password.write_text("s3cret\n")
+        self.password_file = Path(tmp.name) / "password"
+        self.password_file.write_text("s3cret\n")
         patch = mock.patch.multiple(
             logship, URL=f"http://127.0.0.1:{server.server_port}/insert/jsonline",
-            SERVICE="example", VM="example.test", PASSWORD_FILE=password)
+            SERVICE="example", VM="example.test", PASSWORD_FILE=self.password_file,
+            password=None)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -213,6 +214,28 @@ class Posting(unittest.TestCase):
         self.answer = 401
         with self.assertRaises(OSError):
             logship.post([logship.make_record(ACCESS, "access", "a.log")])
+
+    def sent_login(self):
+        """The user:password of the last request."""
+        return base64.b64decode(self.requests[-1][0]["Authorization"].split()[1]).decode()
+
+    def test_password_file_is_not_needed_after_the_first_send(self):
+        record = logship.make_record(ACCESS, "access", "a.log")
+        logship.post([record])
+        self.password_file.unlink()  # shire went away
+        logship.post([record])
+        self.assertEqual(self.sent_login(), "example:s3cret")
+
+    def test_replaced_password_is_picked_up_after_a_401(self):
+        record = logship.make_record(ACCESS, "access", "a.log")
+        logship.post([record])
+        self.password_file.write_text("new\n")
+        self.answer = 401  # the gadget no longer takes the old one
+        with self.assertRaises(OSError):
+            logship.post([record])
+        self.answer = 200
+        logship.post([record])
+        self.assertEqual(self.sent_login(), "example:new")
 
 
 if __name__ == "__main__":

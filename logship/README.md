@@ -112,6 +112,10 @@ Until the password file exists, the `logship` container can't send: it logs
 the error and retries. The rest of the service is unaffected, and nothing is
 lost if the password arrives within 30 days.
 
+logship reads the password once and keeps it in memory, so a running logship
+keeps sending if shire is unavailable. If the gadget refuses the password
+(401), it reads the file again, so a replaced password needs no restart.
+
 ## When something is wrong
 
 ```bash
