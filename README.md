@@ -6,7 +6,8 @@ This repo is a working "hello world" — Apache serving static files and
 reverse-proxying a Python API, all in one container — that demonstrates the
 deployment pattern all DiRAC VM services should follow. Next to it runs the
 **service VM monitor** (`monitoring/`), a small container that reports the VM's
-CPU, memory and disks to the DiRAC gadget monitor. Every service carries it. It is meant to be read
+CPU, memory and disks to the DiRAC gadget monitor. Every service carries it,
+and **logship** (`logship/`), which sends Apache's logs there. It is meant to be read
 by you *and* by an AI coding assistant. Together, you use it to turn a legacy
 service into a standalone repo that deploys the same way.
 
@@ -258,5 +259,7 @@ for dev or test VMs.
   service.
 - **`monitoring/README.md`** — the service VM monitor: what it reports and
   why its compose settings are what they are.
+- **`logship/README.md`** — how the Apache logs get to the gadget monitor,
+  and how to add that to a service.
 - **`SECRETS.md`** — how secrets are handled, the `root_squash` ownership
   story, and permissions.

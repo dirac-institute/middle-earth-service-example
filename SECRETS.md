@@ -2,8 +2,11 @@
 
 No secret is ever committed to this repo or baked into a container image.
 
-This example does not use any secrets, but real services typically will. This
-document describes the pattern for handling secrets on DiRAC VM infrastructure.
+This example has one secret, `logship-ingest-password`: the password logship
+uses to send Apache's logs to the gadget monitor (`logship/README.md`). It
+lives in `/service/shire/example/secrets/` and is mounted into the logship
+container at `/secrets`. This document describes the pattern for handling
+secrets on DiRAC VM infrastructure.
 
 ## How secrets are stored
 
