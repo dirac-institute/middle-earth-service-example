@@ -20,6 +20,7 @@ COPY app/server.py /srv/app/server.py
 COPY app/static/   /srv/static/
 
 COPY apache/httpd.conf /usr/local/apache2/conf/extra/httpd-custom.conf
+COPY logship/logship-apache.conf /usr/local/apache2/conf/extra/logship-apache.conf
 RUN sed -i 's/^Listen 80$/#Listen 80/' /usr/local/apache2/conf/httpd.conf && \
     echo 'Include conf/extra/httpd-custom.conf' >> /usr/local/apache2/conf/httpd.conf
 

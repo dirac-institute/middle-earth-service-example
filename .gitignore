@@ -1,3 +1,6 @@
 secrets/
 # Written per-host by init.sh; must never be shared between hosts.
 .env
+# Apache logs from dev-startup.sh
+logs/
+__pycache__/

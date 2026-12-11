@@ -94,6 +94,16 @@ systemctl show -p After podman-restart.service | grep -qw 'remote-fs.target' \
     || die "podman-restart.service is not ordered after remote-fs.target; check $DROPIN_DST"
 echo "  ok   podman-restart.service starts after network mounts (remote-fs.target)"
 
+# ── Log directory ──────────────────────────────────────────────────────────
+echo
+echo "== Log directory =="
+# Apache writes its logs here and logship sends them to the gadget monitor
+# (logship/README.md). On the VM's local disk, not NFS: it is written to all
+# the time. Owned by the service account, which both containers run as.
+LOG_DIR="/var/log/$SVC_USER/apache"
+install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "$(dirname "$LOG_DIR")" "$LOG_DIR"
+echo "  ok   $LOG_DIR"
+
 # ── Compose environment ────────────────────────────────────────────────────
 echo
 echo "== Compose environment =="
@@ -116,9 +126,11 @@ SVC_USER=$SVC_USER
 SVC_UID=$SVC_UID
 SVC_GID=$SVC_GID
 SVC_FQDN=$FQDN
+LOG_DIR=$LOG_DIR
 EOF
 echo "  ok   SVC_USER=$SVC_USER SVC_UID=$SVC_UID SVC_GID=$SVC_GID written to $ENV_FILE"
 echo "  ok   SVC_FQDN=$FQDN written to $ENV_FILE"
+echo "  ok   LOG_DIR=$LOG_DIR written to $ENV_FILE"
 
 echo
 if [ "$WARNINGS" -gt 0 ]; then
